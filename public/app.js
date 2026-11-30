@@ -110,13 +110,20 @@ async function logout() {
 function itemCard(item, own, reload) {
   const card = h('div', { class: 'card' });
   const view = () => {
+    const thumb = item.image
+      ? h('a', { class: 'item-thumb', href: item.url || null, target: '_blank', rel: 'noopener noreferrer' },
+        h('img', { src: item.image, alt: '', loading: 'lazy', onerror: (e) => e.target.parentNode.remove() }))
+      : null;
     card.replaceChildren(
-      h('div', { class: 'item-title' }, item.title),
-      (item.price || item.url) && h('div', { class: 'item-meta' },
-        item.price && h('span', null, item.price),
-        item.url && h('a', { href: item.url, target: '_blank', rel: 'noopener noreferrer' }, 'Bekijk link ↗')
-      ),
-      item.note && h('p', { class: 'item-note' }, item.note),
+      h('div', { class: 'item-row' },
+        thumb,
+        h('div', { class: 'item-main' },
+          h('div', { class: 'item-title' }, item.title),
+          (item.price || item.url) && h('div', { class: 'item-meta' },
+            item.price && h('span', null, item.price),
+            item.url && h('a', { href: item.url, target: '_blank', rel: 'noopener noreferrer' }, 'Bekijk link ↗')
+          ),
+          item.note && h('p', { class: 'item-note' }, item.note))),
       own && h('div', { class: 'actions' },
         h('button', { onclick: edit }, 'Bewerken'),
         h('button', {

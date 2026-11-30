@@ -61,6 +61,10 @@ h2 { font-size: 1.1rem; margin: 26px 0 10px; }
 }
 .card.flat { box-shadow: none; }
 
+.item-row { display: flex; gap: 12px; align-items: flex-start; }
+.item-main { min-width: 0; flex: 1; }
+.item-thumb { flex: none; width: 72px; height: 72px; border-radius: 10px; overflow: hidden; background: var(--accent-soft); border: 1px solid var(--line); }
+.item-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .item-title { font-weight: 650; font-size: 1.05rem; overflow-wrap: anywhere; }
 .item-meta { display: flex; flex-wrap: wrap; gap: 8px 14px; margin-top: 4px; color: var(--muted); font-size: .92rem; }
 .item-note { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }

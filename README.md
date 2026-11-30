@@ -7,6 +7,7 @@ Een simpele app om wenslijstjes en kado-ideetjes te delen met huisgenoten, famil
 - Inloggen gaat met een **persoonlijke link** (geen wachtwoord).
 - De beheerder voegt gebruikers toe en maakt groepen (familie, gezin, collega's, …).
 - Mensen zien elkaars lijstje als ze samen in minstens één groep zitten. De beheerder ziet iedereen.
+- Plak je een link bij een idee, dan haalt de server de afbeelding van die pagina op en toont die als kleine thumbnail (lukt niet bij elke webshop; sommige sites blokkeren dit).
 - Geen limiet op het aantal gebruikers. Installeerbaar als app op je telefoon (PWA).
 
 Techniek: Node.js 22 zonder externe dependencies, SQLite (`node:sqlite`), één container.

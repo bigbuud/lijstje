@@ -1,6 +1,9 @@
 'use strict';
 // Lijstje — wenslijstjes voor huisgenoten. Geen externe dependencies (Node 22+, node:sqlite).
 const http = require('node:http');
+const https = require('node:https');
+const dns = require('node:dns');
+const net = require('node:net');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
@@ -46,6 +49,14 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS idx_items_user ON items(user_id);
 `);
+// Migratie: thumbnails bij links (oudere databases hebben deze kolommen nog niet)
+{
+  const cols = db.prepare('PRAGMA table_info(items)').all().map((c) => c.name);
+  if (!cols.includes('image')) db.exec("ALTER TABLE items ADD COLUMN image TEXT NOT NULL DEFAULT ''");
+  if (!cols.includes('thumb_tried')) db.exec('ALTER TABLE items ADD COLUMN thumb_tried INTEGER NOT NULL DEFAULT 0');
+}
+const THUMB_DIR = path.join(DATA_DIR, 'thumbs');
+fs.mkdirSync(THUMB_DIR, { recursive: true });
 
 class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -138,6 +149,163 @@ function canView(viewer, targetId) {
     WHERE a.user_id = ? AND b.user_id = ? LIMIT 1`).get(viewer.id, targetId);
 }
 
+// ---------- Thumbnails bij links ----------
+// De server haalt de afbeelding (og:image) van de pagina op en bewaart die lokaal in DATA_DIR/thumbs,
+// want de CSP staat geen externe afbeeldingen toe. Alleen publieke adressen op poort 80/443 (SSRF-bescherming).
+const THUMB_NAME = /^[a-f0-9]{24}\.(?:jpg|png|webp|gif)$/;
+const THUMB_MIME = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif' };
+
+function isPrivateIp(ip) {
+  if (net.isIPv4(ip)) {
+    const [a, b] = ip.split('.').map(Number);
+    return a === 0 || a === 10 || a === 127 || a >= 224
+      || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254)
+      || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
+      || (a === 198 && (b === 18 || b === 19));
+  }
+  const v = ip.toLowerCase();
+  if (v === '::' || v === '::1') return true;
+  if (v.startsWith('::ffff:')) { const rest = v.slice(7); return net.isIPv4(rest) ? isPrivateIp(rest) : true; }
+  return /^f[cd]/.test(v) || /^fe[89ab]/.test(v);
+}
+
+// DNS-lookup die privé-adressen weigert (ook bij redirects en DNS-rebinding)
+function safeLookup(hostname, options, cb) {
+  dns.lookup(hostname, options, (err, address, family) => {
+    if (err) return cb(err);
+    const list = Array.isArray(address) ? address.map((a) => a.address) : [address];
+    if (list.some(isPrivateIp)) return cb(new Error('Privé-adres geweigerd'));
+    cb(null, address, family);
+  });
+}
+
+// Haalt een URL op met limieten: deadline, maximaal aantal bytes, max. 4 redirects.
+function fetchLimited(startUrl, { maxBytes, deadline, accept, truncate = false }) {
+  return new Promise((resolve, reject) => {
+    let current, hops = 0, settled = false;
+    const timer = setTimeout(() => fail(new Error('timeout')), Math.max(1, deadline - Date.now()));
+    function fail(e) { if (settled) return; settled = true; clearTimeout(timer); current?.destroy(); reject(e); }
+    function ok(v) { if (settled) return; settled = true; clearTimeout(timer); resolve(v); }
+    function go(urlStr) {
+      let u;
+      try { u = new URL(urlStr); } catch { return fail(new Error('ongeldige url')); }
+      const host = u.hostname.replace(/^\[|\]$/g, '');
+      if (!/^https?:$/.test(u.protocol) || (u.port && u.port !== '80' && u.port !== '443')) return fail(new Error('url niet toegestaan'));
+      if (net.isIP(host) && isPrivateIp(host)) return fail(new Error('privé-adres'));
+      const lib = u.protocol === 'https:' ? https : http;
+      current = lib.request(u, {
+        method: 'GET', lookup: safeLookup,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (compatible; Lijstje link preview)',
+          'Accept': 'text/html,application/xhtml+xml,image/jpeg,image/png,image/webp,image/gif;q=0.9,*/*;q=0.5',
+          'Accept-Language': 'nl,en;q=0.8',
+          'Accept-Encoding': 'identity',
+        },
+      }, (res) => {
+        const status = res.statusCode;
+        if (status >= 300 && status < 400 && res.headers.location) {
+          res.resume();
+          if (++hops > 4) return fail(new Error('te veel redirects'));
+          try { return go(new URL(res.headers.location, u).href); } catch { return fail(new Error('ongeldige redirect')); }
+        }
+        if (status !== 200) { res.resume(); return fail(new Error(`status ${status}`)); }
+        const type = (res.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+        if (accept && !accept(type)) { res.resume(); return fail(new Error('type niet toegestaan')); }
+        const chunks = [];
+        let size = 0;
+        res.on('data', (c) => {
+          size += c.length;
+          if (size > maxBytes) {
+            if (!truncate) return fail(new Error('te groot'));
+            chunks.push(c.subarray(0, c.length - (size - maxBytes)));
+            ok({ url: u.href, type, body: Buffer.concat(chunks), truncated: true });
+            return res.destroy();
+          }
+          chunks.push(c);
+        });
+        res.on('end', () => ok({ url: u.href, type, body: Buffer.concat(chunks), truncated: false }));
+        res.on('error', fail);
+      });
+      current.on('error', fail);
+      current.end();
+    }
+    go(startUrl);
+  });
+}
+
+const decodeEntities = (v) => v.replace(/&#x27;|&#39;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+
+// Zoekt de afbeelding die de pagina zelf opgeeft (Open Graph / Twitter card)
+function metaImage(html, base) {
+  const wanted = ['og:image:secure_url', 'og:image', 'og:image:url', 'twitter:image', 'twitter:image:src'];
+  const found = {};
+  for (const tag of html.match(/<meta\b[^>]*>/gi) || []) {
+    const key = /\b(?:property|name)\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(tag);
+    const val = /\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(tag);
+    if (!key || !val) continue;
+    const k = (key[1] ?? key[2]).trim().toLowerCase();
+    if (wanted.includes(k) && !found[k]) found[k] = decodeEntities((val[1] ?? val[2]).trim());
+  }
+  for (const k of wanted) {
+    if (!found[k]) continue;
+    try {
+      const u = new URL(found[k], base);
+      if (u.protocol === 'http:' || u.protocol === 'https:') return u.href;
+    } catch {}
+  }
+  return '';
+}
+
+function sniffImage(b) {
+  if (b.length < 12) return null;
+  if (b[0] === 0xff && b[1] === 0xd8) return 'jpg';
+  if (b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'png';
+  if (b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP') return 'webp';
+  if (b.toString('latin1', 0, 3) === 'GIF') return 'gif';
+  return null;
+}
+
+// Geeft de bestandsnaam van de opgeslagen thumbnail, of '' als er geen is gevonden.
+async function fetchThumbnail(pageUrl) {
+  const deadline = Date.now() + 7000;
+  const imageOpts = { maxBytes: 3 * 1024 * 1024, deadline, accept: (t) => t.startsWith('image/') };
+  try {
+    const page = await fetchLimited(pageUrl, {
+      maxBytes: 600 * 1024, truncate: true, deadline,
+      accept: (t) => t.startsWith('text/html') || t === 'application/xhtml+xml' || t.startsWith('image/'),
+    });
+    let img;
+    if (page.type.startsWith('image/')) img = page.truncated ? await fetchLimited(page.url, imageOpts) : page;
+    else {
+      const src = metaImage(page.body.toString('utf8'), page.url);
+      if (!src) return '';
+      img = await fetchLimited(src, imageOpts);
+    }
+    const ext = sniffImage(img.body);
+    if (!ext || img.body.length < 1500) return '';
+    const name = `${crypto.randomBytes(12).toString('hex')}.${ext}`;
+    fs.writeFileSync(path.join(THUMB_DIR, name), img.body);
+    return name;
+  } catch (e) {
+    console.log(`[lijstje] geen thumbnail voor ${pageUrl}: ${e.message}`);
+    return '';
+  }
+}
+
+function removeThumb(name) {
+  if (name && THUMB_NAME.test(name)) fs.unlink(path.join(THUMB_DIR, name), () => {});
+}
+
+// Eenmalig: bestaande items met een link die nog nooit een thumbnail-poging kregen
+async function backfillThumbs() {
+  const rows = db.prepare("SELECT id, url FROM items WHERE url != '' AND thumb_tried = 0").all();
+  for (const r of rows) {
+    const image = await fetchThumbnail(r.url);
+    const res = db.prepare('UPDATE items SET image = ?, thumb_tried = 1 WHERE id = ? AND url = ?').run(image, r.id, r.url);
+    if (!res.changes) removeThumb(image);
+  }
+}
+
 function cleanItem(b) {
   const title = str(b.title, 200);
   if (!title) throw new HttpError(400, 'Titel is verplicht');
@@ -159,7 +327,10 @@ function cleanName(v) {
   return name;
 }
 
-const mapItem = (r) => ({ id: r.id, title: r.title, url: r.url, note: r.note, price: r.price, created_at: r.created_at });
+const mapItem = (r) => ({
+  id: r.id, title: r.title, url: r.url, note: r.note, price: r.price, created_at: r.created_at,
+  image: r.image ? `/thumbs/${r.image}` : '',
+});
 
 // ---------- API ----------
 async function api(req, res, p) {
@@ -214,8 +385,9 @@ async function api(req, res, p) {
 
   if (method === 'POST' && p === '/api/items') {
     const it = cleanItem(await readJson(req));
-    const r = db.prepare('INSERT INTO items (user_id, title, url, note, price) VALUES (?, ?, ?, ?, ?)')
-      .run(user.id, it.title, it.url, it.note, it.price);
+    const image = it.url ? await fetchThumbnail(it.url) : '';
+    const r = db.prepare('INSERT INTO items (user_id, title, url, note, price, image, thumb_tried) VALUES (?, ?, ?, ?, ?, ?, 1)')
+      .run(user.id, it.title, it.url, it.note, it.price, image);
     return send(res, 201, mapItem(db.prepare('SELECT * FROM items WHERE id = ?').get(Number(r.lastInsertRowid))));
   }
 
@@ -225,12 +397,18 @@ async function api(req, res, p) {
     if (!row) throw new HttpError(404, 'Niet gevonden');
     if (method === 'PUT') {
       const it = cleanItem(await readJson(req));
-      db.prepare('UPDATE items SET title = ?, url = ?, note = ?, price = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
-        .run(it.title, it.url, it.note, it.price, id);
+      let image = row.image;
+      if (it.url !== row.url) {
+        removeThumb(row.image);
+        image = it.url ? await fetchThumbnail(it.url) : '';
+      }
+      db.prepare('UPDATE items SET title = ?, url = ?, note = ?, price = ?, image = ?, thumb_tried = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
+        .run(it.title, it.url, it.note, it.price, image, id);
       return send(res, 200, mapItem(db.prepare('SELECT * FROM items WHERE id = ?').get(id)));
     }
     if (method === 'DELETE') {
       db.prepare('DELETE FROM items WHERE id = ?').run(id);
+      removeThumb(row.image);
       return send(res, 200, { ok: true });
     }
   }
@@ -261,7 +439,9 @@ async function api(req, res, p) {
       }
       if (method === 'DELETE') {
         if (id === user.id) throw new HttpError(400, 'Je kan jezelf niet verwijderen');
+        const imgs = db.prepare("SELECT image FROM items WHERE user_id = ? AND image != ''").all(id);
         db.prepare('DELETE FROM users WHERE id = ?').run(id);
+        for (const x of imgs) removeThumb(x.image);
         return send(res, 200, { ok: true });
       }
     }
@@ -350,6 +530,18 @@ function serveStatic(req, res, p) {
   fs.createReadStream(file).pipe(res);
 }
 
+function serveThumb(req, res, name) {
+  if (!getUser(req)) return send(res, 401, { error: 'Niet ingelogd' });
+  let data;
+  try { data = fs.readFileSync(path.join(THUMB_DIR, name)); } catch { return send(res, 404, 'Niet gevonden'); }
+  res.writeHead(200, {
+    'Content-Type': THUMB_MIME[path.extname(name).slice(1)],
+    'Content-Length': data.length,
+    'Cache-Control': 'private, max-age=604800, immutable',
+  });
+  res.end(data);
+}
+
 const server = http.createServer(async (req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
@@ -360,6 +552,7 @@ const server = http.createServer(async (req, res) => {
     const p = new URL(req.url, 'http://localhost').pathname;
     let m;
     if (req.method === 'GET' && (m = p.match(/^\/u\/([A-Za-z0-9_-]{10,100})$/))) return login(req, res, m[1]);
+    if (req.method === 'GET' && (m = p.match(/^\/thumbs\/([a-f0-9]{24}\.(?:jpg|png|webp|gif))$/))) return serveThumb(req, res, m[1]);
     if (p.startsWith('/api/')) return await api(req, res, p);
     if (req.method === 'GET' || req.method === 'HEAD') return serveStatic(req, res, p);
     throw new HttpError(405, 'Niet toegestaan');
@@ -371,4 +564,5 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, () => console.log(`[lijstje] luistert op poort ${PORT}`));
+backfillThumbs().catch((e) => console.error(e));
 for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { server.close(); db.close(); process.exit(0); });
