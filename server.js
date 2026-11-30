@@ -179,8 +179,17 @@ function safeLookup(hostname, options, cb) {
   });
 }
 
+// Sommige winkels weigeren onbekende programma's (403). Dan proberen we de volgende identiteit,
+// zoals de preview-crawlers van sociale media die winkels doorgaans wél toelaten.
+const USER_AGENTS = [
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+  'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)',
+  'Twitterbot/1.0',
+];
+const RETRY_STATUS = [401, 403, 406, 429, 503];
+
 // Haalt een URL op met limieten: deadline, maximaal aantal bytes, max. 4 redirects.
-function fetchLimited(startUrl, { maxBytes, deadline, accept, truncate = false }) {
+function fetchLimited(startUrl, { maxBytes, deadline, accept, truncate = false, userAgent = USER_AGENTS[0], referer }) {
   return new Promise((resolve, reject) => {
     let current, hops = 0, settled = false;
     const timer = setTimeout(() => fail(new Error('timeout')), Math.max(1, deadline - Date.now()));
@@ -196,7 +205,8 @@ function fetchLimited(startUrl, { maxBytes, deadline, accept, truncate = false }
       current = lib.request(u, {
         method: 'GET', lookup: safeLookup,
         headers: {
-          'User-Agent': 'Mozilla/5.0 (compatible; Lijstje link preview)',
+          'User-Agent': userAgent,
+          ...(referer ? { Referer: referer } : {}),
           'Accept': 'text/html,application/xhtml+xml,image/jpeg,image/png,image/webp,image/gif;q=0.9,*/*;q=0.5',
           'Accept-Language': 'nl,en;q=0.8',
           'Accept-Encoding': 'identity',
@@ -208,7 +218,7 @@ function fetchLimited(startUrl, { maxBytes, deadline, accept, truncate = false }
           if (++hops > 4) return fail(new Error('te veel redirects'));
           try { return go(new URL(res.headers.location, u).href); } catch { return fail(new Error('ongeldige redirect')); }
         }
-        if (status !== 200) { res.resume(); return fail(new Error(`status ${status}`)); }
+        if (status !== 200) { res.resume(); return fail(Object.assign(new Error(`status ${status}`), { status })); }
         const type = (res.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
         if (accept && !accept(type)) { res.resume(); return fail(new Error('type niet toegestaan')); }
         const chunks = [];
@@ -267,18 +277,29 @@ function sniffImage(b) {
 
 // Geeft de bestandsnaam van de opgeslagen thumbnail, of '' als er geen is gevonden.
 async function fetchThumbnail(pageUrl) {
-  const deadline = Date.now() + 7000;
-  const imageOpts = { maxBytes: 3 * 1024 * 1024, deadline, accept: (t) => t.startsWith('image/') };
+  const deadline = Date.now() + 8000;
+  let step = 'pagina';
   try {
-    const page = await fetchLimited(pageUrl, {
-      maxBytes: 600 * 1024, truncate: true, deadline,
-      accept: (t) => t.startsWith('text/html') || t === 'application/xhtml+xml' || t.startsWith('image/'),
-    });
+    let page, ua;
+    for (const candidate of USER_AGENTS) {
+      try {
+        page = await fetchLimited(pageUrl, {
+          maxBytes: 600 * 1024, truncate: true, deadline, userAgent: candidate,
+          accept: (t) => t.startsWith('text/html') || t === 'application/xhtml+xml' || t.startsWith('image/'),
+        });
+        ua = candidate;
+        break;
+      } catch (e) {
+        if (!RETRY_STATUS.includes(e.status) || candidate === USER_AGENTS[USER_AGENTS.length - 1]) throw e;
+      }
+    }
+    step = 'afbeelding';
+    const imageOpts = { maxBytes: 3 * 1024 * 1024, deadline, userAgent: ua, referer: page.url, accept: (t) => t.startsWith('image/') };
     let img;
     if (page.type.startsWith('image/')) img = page.truncated ? await fetchLimited(page.url, imageOpts) : page;
     else {
       const src = metaImage(page.body.toString('utf8'), page.url);
-      if (!src) return '';
+      if (!src) { console.log(`[lijstje] geen og:image gevonden op ${pageUrl}`); return ''; }
       img = await fetchLimited(src, imageOpts);
     }
     const ext = sniffImage(img.body);
@@ -287,7 +308,7 @@ async function fetchThumbnail(pageUrl) {
     fs.writeFileSync(path.join(THUMB_DIR, name), img.body);
     return name;
   } catch (e) {
-    console.log(`[lijstje] geen thumbnail voor ${pageUrl}: ${e.message}`);
+    console.log(`[lijstje] geen thumbnail voor ${pageUrl} (${step}): ${e.message}`);
     return '';
   }
 }
@@ -398,7 +419,7 @@ async function api(req, res, p) {
     if (method === 'PUT') {
       const it = cleanItem(await readJson(req));
       let image = row.image;
-      if (it.url !== row.url) {
+      if (it.url !== row.url || (it.url && !row.image)) {
         removeThumb(row.image);
         image = it.url ? await fetchThumbnail(it.url) : '';
       }
