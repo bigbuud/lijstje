@@ -61,6 +61,11 @@ h2 { font-size: 1.1rem; margin: 26px 0 10px; }
 }
 .card.flat { box-shadow: none; }
 
+.more > summary { cursor: pointer; color: var(--muted); font-size: .88rem; font-weight: 600; }
+.more[open] > summary { margin-bottom: 8px; }
+.img-preview { display: flex; align-items: center; gap: 12px; }
+.img-preview:empty { display: none; }
+.img-preview img { width: 72px; height: 72px; object-fit: cover; border-radius: 10px; border: 1px solid var(--line); }
 .item-row { display: flex; gap: 12px; align-items: flex-start; }
 .item-main { min-width: 0; flex: 1; }
 .item-thumb { flex: none; width: 72px; height: 72px; border-radius: 10px; overflow: hidden; background: var(--accent-soft); border: 1px solid var(--line); }

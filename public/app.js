@@ -146,27 +146,74 @@ function itemCard(item, own, reload) {
   return card;
 }
 
+// Verkleint een gekozen afbeelding in de browser tot max. 400 px (JPEG) zodat uploaden klein blijft.
+async function imageToDataUrl(file) {
+  const bmp = await createImageBitmap(file);
+  const scale = Math.min(1, 400 / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(bmp.width * scale));
+  c.height = Math.max(1, Math.round(bmp.height * scale));
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, c.width, c.height);
+  ctx.drawImage(bmp, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', 0.85);
+}
+
 function itemForm(item, onSave, onCancel) {
   const title = h('input', { type: 'text', value: item?.title || '', maxlength: 200, required: true, placeholder: 'Bijv. Wandelschoenen maat 43' });
   const url = h('input', { type: 'text', value: item?.url || '', maxlength: 500, placeholder: 'https://…', inputmode: 'url' });
   const price = h('input', { type: 'text', value: item?.price || '', maxlength: 40, placeholder: 'Bijv. ± €50' });
   const note = h('textarea', { maxlength: 1000, placeholder: 'Kleur, maat, winkel, …' });
   note.value = item?.note || '';
+  let imageData = null;
+  let removeImage = false;
+  const fileInput = h('input', { type: 'file', accept: 'image/*' });
+  const preview = h('div', { class: 'img-preview' });
+  const refreshPreview = () => {
+    const src = imageData || (!removeImage && item?.image) || null;
+    preview.replaceChildren(...(src ? [
+      h('img', { src, alt: '' }),
+      h('button', {
+        type: 'button',
+        onclick: () => { imageData = null; removeImage = !!item?.image; fileInput.value = ''; refreshPreview(); },
+      }, 'Afbeelding verwijderen'),
+    ] : []));
+  };
+  const useFile = async (file) => {
+    try { imageData = await imageToDataUrl(file); removeImage = false; refreshPreview(); }
+    catch { toast('Dit bestand is geen bruikbare afbeelding'); }
+  };
+  fileInput.addEventListener('change', () => { if (fileInput.files[0]) useFile(fileInput.files[0]); });
+  refreshPreview();
   const save = h('button', { class: 'primary', type: 'submit' }, item ? 'Opslaan' : 'Toevoegen');
   const form = h('form', { class: 'stack' },
     h('label', null, 'Wat wil je?', title),
     h('div', { class: 'row' }, h('label', null, 'Link (optioneel)', url), h('label', null, 'Prijs (optioneel)', price)),
+    h('details', { class: 'more', open: !!item?.image },
+      h('summary', null, 'Zelf een afbeelding kiezen (meestal niet nodig)'),
+      h('div', { class: 'stack' },
+        h('div', { class: 'small muted' }, 'Lijstje haalt de afbeelding automatisch van de link. Lukt dat niet, kies dan een foto of plak een gekopieerde afbeelding (Ctrl+V).'),
+        fileInput,
+        preview)),
     h('label', null, 'Opmerking (optioneel)', note),
     h('div', { class: 'actions' },
       save,
       onCancel && h('button', { type: 'button', onclick: onCancel }, 'Annuleren'))
   );
+  form.addEventListener('paste', (e) => {
+    const file = [...(e.clipboardData?.files || [])].find((f) => f.type.startsWith('image/'));
+    if (file) { e.preventDefault(); useFile(file); }
+  });
   form.addEventListener('submit', (e) => {
     e.preventDefault();
     save.disabled = true;
     run(async () => {
-      await onSave({ title: title.value, url: url.value, price: price.value, note: note.value });
-      if (!item) form.reset();
+      await onSave({
+        title: title.value, url: url.value, price: price.value, note: note.value,
+        image_data: imageData, remove_image: removeImage,
+      });
+      if (!item) { form.reset(); imageData = null; removeImage = false; refreshPreview(); }
     }).finally(() => { save.disabled = false; });
   });
   return form;
@@ -176,17 +223,25 @@ async function viewMine() {
   const box = h('div');
   shell('mine', box);
   const list = h('div');
+  // De server haalt thumbnails op de achtergrond op: ververs even later zolang je niets aan het bewerken bent
+  const refreshLater = () => {
+    for (const ms of [6000, 15000]) setTimeout(() => { if (list.isConnected && !list.querySelector('form')) load(); }, ms);
+  };
   const load = () => run(async () => {
     const data = await api('GET', `/api/lists/${state.me.id}`);
     list.replaceChildren(
       ...(data.items.length
-        ? data.items.map((it) => itemCard(it, true, load))
+        ? data.items.map((it) => itemCard(it, true, () => { load(); refreshLater(); }))
         : [h('div', { class: 'empty' }, 'Je lijstje is nog leeg. Voeg hierboven je eerste idee toe.')])
     );
   });
   box.append(
     h('h1', null, 'Mijn lijstje'),
-    h('div', { class: 'card' }, itemForm(null, async (data) => { await api('POST', '/api/items', data); load(); })),
+    h('div', { class: 'card' }, itemForm(null, async (data) => {
+      const saved = await api('POST', '/api/items', data);
+      load();
+      if (saved.url && !saved.image) refreshLater();
+    })),
     h('h2', null, 'Mijn ideeën'),
     list
   );
