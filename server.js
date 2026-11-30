@@ -72,12 +72,14 @@ function firstAdmin() {
   return db.prepare('SELECT id, name, token FROM users WHERE is_admin = 1 ORDER BY id LIMIT 1').get();
 }
 function bootstrapAdmin() {
-  if (db.prepare('SELECT COUNT(*) AS n FROM users').get().n > 0) return;
-  const token = newToken();
-  db.prepare('INSERT INTO users (name, token, is_admin) VALUES (?, ?, 1)').run(ADMIN_NAME, token);
-  const line = fullLink(token);
+  const created = db.prepare('SELECT COUNT(*) AS n FROM users').get().n === 0;
+  if (created) db.prepare('INSERT INTO users (name, token, is_admin) VALUES (?, ?, 1)').run(ADMIN_NAME, newToken());
+  // Bij elke start: link van de beheerder tonen in de log en in admin-link.txt
+  const admin = firstAdmin();
+  if (!admin) return;
+  const line = fullLink(admin.token);
   try { fs.writeFileSync(path.join(DATA_DIR, 'admin-link.txt'), line + '\n', { mode: 0o600 }); } catch {}
-  console.log(`\n[lijstje] Admin aangemaakt: ${ADMIN_NAME}\n[lijstje] Persoonlijke link: ${line}\n`);
+  console.log(`\n[lijstje] ${created ? 'Admin aangemaakt' : 'Beheerder'}: ${admin.name}\n[lijstje] Persoonlijke link: ${line}\n`);
 }
 bootstrapAdmin();
 
