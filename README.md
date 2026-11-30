@@ -7,7 +7,7 @@ Een simpele app om wenslijstjes en kado-ideetjes te delen met huisgenoten, famil
 - Inloggen gaat met een **persoonlijke link** (geen wachtwoord).
 - De beheerder voegt gebruikers toe en maakt groepen (familie, gezin, collega's, …).
 - Mensen zien elkaars lijstje als ze samen in minstens één groep zitten. De beheerder ziet iedereen.
-- Plak je een link bij een idee, dan haalt de server de afbeelding van die pagina op en toont die als kleine thumbnail (lukt niet bij elke webshop; sommige sites blokkeren dit).
+- Plak je een link bij een idee, dan haalt de server de afbeelding van die pagina op en toont die als kleine thumbnail (lukt niet bij elke webshop; sommige sites blokkeren dit). Blokkeert een site de server (bijv. bol.com), dan vraagt Lijstje het plaatje op via de preview-dienst Microlink (gratis, ± 25 per dag; uitzetten kan met `LINK_PREVIEW_FALLBACK=off`). Lukt het toch niet, dan kun je zelf een foto kiezen.
 - Geen limiet op het aantal gebruikers. Installeerbaar als app op je telefoon (PWA).
 
 Techniek: Node.js 22 zonder externe dependencies, SQLite (`node:sqlite`), één container.
@@ -46,19 +46,6 @@ Lokaal bouwen zonder GitHub Actions kan ook: zet `build: .` in plaats van `image
 - Zet de app bij voorkeur achter HTTPS (Tailscale Serve of Nginx Proxy Manager). Over gewone http binnen het thuisnetwerk werkt alles,
   maar het "kopieer"-knopje valt dan terug op selecteren en kopiëren.
 - Links worden in de database leesbaar bewaard, zodat de beheerder ze opnieuw kan tonen.
-
-## Thumbnails bij links
-
-Bij een link haalt de server automatisch een afbeelding op en bewaart die in `data/thumbs`. Dat gaat in twee stappen:
-
-1. **Direct:** de pagina wordt zelf opgehaald (als Chrome, en bij een weigering als de preview-crawler van Facebook/Twitter).
-   De afbeelding komt uit `og:image`, `twitter:image`, de JSON-LD-productgegevens of `itemprop="image"`.
-2. **Terugval:** lukt dat niet (bot-bescherming, pagina's die met JavaScript worden opgebouwd), dan vraagt de server
-   [Microlink](https://microlink.io) om de pagina met een echte browser te openen en de afbeelding terug te geven.
-   De gratis versie heeft een dagelijkse limiet; dat volstaat, want de terugval wordt alleen gebruikt als stap 1 mislukt.
-
-Wil je niet dat links naar een externe dienst gaan, zet dan `THUMB_FALLBACK=off`. Interne adressen worden nooit opgehaald of doorgestuurd.
-In de logs staat per link of het gelukt is: `docker logs lijstje | grep thumbnail`.
 
 ## Back-up
 

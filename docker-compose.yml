@@ -12,9 +12,10 @@ services:
     environment:
       - TZ=Europe/Brussels
       - ADMIN_NAME=Roel
+      # Thumbnails: als een webshop de server blokkeert (bijv. bol.com) vraagt Lijstje het plaatje op via
+      # de preview-dienst Microlink (gratis, ± 25 per dag). Zet op 'off' om geen links naar een externe dienst te sturen.
+      # - LINK_PREVIEW_FALLBACK=off
       # Voor de link in de logs bij de eerste start (pas aan naar jouw adres):
       # - BASE_URL=https://lijstje.jouwdomein.be
-      # Thumbnails: zet op 'off' om geen externe dienst (Microlink) als terugval te gebruiken
-      # - THUMB_FALLBACK=off
     volumes:
       - /volume1/docker/lijstje/data:/data

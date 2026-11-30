@@ -120,13 +120,13 @@ function isSecure(req) {
   return req.headers['x-forwarded-proto'] === 'https' || !!req.socket.encrypted;
 }
 
-function readJson(req) {
+function readJson(req, limit = 100 * 1024) {
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks = [];
     req.on('data', (c) => {
       size += c.length;
-      if (size > 100 * 1024) { reject(new HttpError(413, 'Te groot')); req.destroy(); return; }
+      if (size > limit) { reject(new HttpError(413, 'Te groot')); req.destroy(); return; }
       chunks.push(c);
     });
     req.on('end', () => {
@@ -157,11 +157,7 @@ function canView(viewer, targetId) {
 const THUMB_NAME = /^[a-f0-9]{24}\.(?:jpg|png|webp|gif)$/;
 const THUMB_MIME = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif' };
 
-// Alleen voor geautomatiseerde tests met een lokale nep-webserver; nooit in productie aanzetten.
-const ALLOW_PRIVATE = process.env.LIJSTJE_TEST_ALLOW_PRIVATE === '1';
-
 function isPrivateIp(ip) {
-  if (ALLOW_PRIVATE) return false;
   if (net.isIPv4(ip)) {
     const [a, b] = ip.split('.').map(Number);
     return a === 0 || a === 10 || a === 127 || a >= 224
@@ -193,6 +189,10 @@ const USER_AGENTS = [
   'Twitterbot/1.0',
 ];
 const RETRY_STATUS = [401, 403, 406, 429, 503];
+// Terugval voor sites die servers blokkeren: een preview-dienst met een echte browser (standaard aan,
+// zet LINK_PREVIEW_FALLBACK=off om dit uit te schakelen; dan gaan er geen links naar een externe dienst).
+const PREVIEW_FALLBACK = (process.env.LINK_PREVIEW_FALLBACK || 'on').toLowerCase() !== 'off';
+const PREVIEW_API = process.env.LINK_PREVIEW_API || 'https://api.microlink.io/';
 
 // Haalt een URL op met limieten: deadline, maximaal aantal bytes, max. 4 redirects.
 function fetchLimited(startUrl, { maxBytes, deadline, accept, truncate = false, userAgent = USER_AGENTS[0], referer }) {
@@ -205,7 +205,7 @@ function fetchLimited(startUrl, { maxBytes, deadline, accept, truncate = false, 
       let u;
       try { u = new URL(urlStr); } catch { return fail(new Error('ongeldige url')); }
       const host = u.hostname.replace(/^\[|\]$/g, '');
-      if (!/^https?:$/.test(u.protocol) || (!ALLOW_PRIVATE && u.port && u.port !== '80' && u.port !== '443')) return fail(new Error('url niet toegestaan'));
+      if (!/^https?:$/.test(u.protocol) || (u.port && u.port !== '80' && u.port !== '443')) return fail(new Error('url niet toegestaan'));
       if (net.isIP(host) && isPrivateIp(host)) return fail(new Error('privé-adres'));
       const lib = u.protocol === 'https:' ? https : http;
       current = lib.request(u, {
@@ -251,55 +251,25 @@ function fetchLimited(startUrl, { maxBytes, deadline, accept, truncate = false, 
 
 const decodeEntities = (v) => v.replace(/&#x27;|&#39;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 
-function absUrl(v, base) {
-  try {
-    const u = new URL(v, base);
-    return u.protocol === 'http:' || u.protocol === 'https:' ? u.href : '';
-  } catch { return ''; }
-}
-
-// JSON-LD (schema.org): veel winkels zetten hun productfoto hier, ook zonder og:image
-function ldImages(html, base) {
-  const product = [], other = [];
-  const visit = (node, depth = 0) => {
-    if (!node || depth > 6) return;
-    if (Array.isArray(node)) return node.forEach((n) => visit(n, depth + 1));
-    if (typeof node !== 'object') return;
-    const isProduct = [].concat(node['@type'] || []).includes('Product');
-    for (const i of [].concat(node.image ?? [])) {
-      const v = typeof i === 'string' ? i : i && (i.url || i.contentUrl);
-      const a = typeof v === 'string' ? absUrl(v, base) : '';
-      if (a) (isProduct ? product : other).push(a);
-    }
-    for (const k of ['@graph', 'mainEntity', 'mainEntityOfPage', 'itemListElement', 'item']) visit(node[k], depth + 1);
-  };
-  const re = /<script\b[^>]*type\s*=\s*["']?application\/ld\+json["']?[^>]*>([\s\S]*?)<\/script>/gi;
-  let m;
-  while ((m = re.exec(html))) { try { visit(JSON.parse(m[1].trim())); } catch {} }
-  return [...product, ...other];
-}
-
-// Alle afbeeldingen die de pagina zelf aanwijst, op volgorde van betrouwbaarheid
-function imageCandidates(html, base) {
-  const out = [];
-  const add = (v) => { const a = v ? absUrl(v, base) : ''; if (a && !out.includes(a)) out.push(a); };
-  const attr = (tag, name) => {
-    const m = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i').exec(tag);
-    return m ? decodeEntities((m[1] ?? m[2]).trim()) : '';
-  };
+// Zoekt de afbeelding die de pagina zelf opgeeft (Open Graph / Twitter card)
+function metaImage(html, base) {
   const wanted = ['og:image:secure_url', 'og:image', 'og:image:url', 'twitter:image', 'twitter:image:src'];
   const found = {};
   for (const tag of html.match(/<meta\b[^>]*>/gi) || []) {
-    const k = (attr(tag, 'property') || attr(tag, 'name')).toLowerCase();
-    if (wanted.includes(k) && !found[k]) found[k] = attr(tag, 'content');
+    const key = /\b(?:property|name)\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(tag);
+    const val = /\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(tag);
+    if (!key || !val) continue;
+    const k = (key[1] ?? key[2]).trim().toLowerCase();
+    if (wanted.includes(k) && !found[k]) found[k] = decodeEntities((val[1] ?? val[2]).trim());
   }
-  for (const k of wanted) add(found[k]);
-  ldImages(html, base).forEach(add);
-  for (const tag of html.match(/<link\b[^>]*>/gi) || []) if (/image_src/i.test(attr(tag, 'rel'))) add(attr(tag, 'href'));
-  for (const tag of html.match(/<(?:meta|img)\b[^>]*>/gi) || []) {
-    if (attr(tag, 'itemprop').toLowerCase() === 'image') add(attr(tag, 'content') || attr(tag, 'src'));
+  for (const k of wanted) {
+    if (!found[k]) continue;
+    try {
+      const u = new URL(found[k], base);
+      if (u.protocol === 'http:' || u.protocol === 'https:') return u.href;
+    } catch {}
   }
-  return out.slice(0, 4);
+  return '';
 }
 
 function sniffImage(b) {
@@ -311,75 +281,91 @@ function sniffImage(b) {
   return null;
 }
 
-// Terugval: een externe link-preview-dienst (die de pagina met een echte browser opent).
-// Uitzetten kan met THUMB_FALLBACK=off. Dan blijft de link-URL binnen je eigen netwerk.
-const THUMB_FALLBACK = (process.env.THUMB_FALLBACK || 'microlink').toLowerCase();
-const THUMB_API_URL = process.env.THUMB_API_URL || 'https://api.microlink.io/';
-
-function saveThumb(img) {
-  const ext = sniffImage(img.body);
-  if (!ext || img.body.length < 1500) return '';
-  const name = `${crypto.randomBytes(12).toString('hex')}.${ext}`;
-  fs.writeFileSync(path.join(THUMB_DIR, name), img.body);
-  return name;
-}
-
-// Stap 1: de pagina zelf ophalen en de afbeelding eruit halen
-async function thumbDirect(pageUrl) {
-  const deadline = Date.now() + 6000;
-  let page, ua;
-  for (const candidate of USER_AGENTS) {
-    try {
-      page = await fetchLimited(pageUrl, {
-        maxBytes: 600 * 1024, truncate: true, deadline, userAgent: candidate,
-        accept: (t) => t.startsWith('text/html') || t === 'application/xhtml+xml' || t.startsWith('image/'),
-      });
-      ua = candidate;
-      break;
-    } catch (e) {
-      if (!RETRY_STATUS.includes(e.status) || candidate === USER_AGENTS[USER_AGENTS.length - 1]) throw e;
-    }
-  }
-  const imageOpts = { maxBytes: 3 * 1024 * 1024, deadline, userAgent: ua, referer: page.url, accept: (t) => t.startsWith('image/') };
-  if (page.type.startsWith('image/')) return saveThumb(page.truncated ? await fetchLimited(page.url, imageOpts) : page);
-  const candidates = imageCandidates(page.body.toString('utf8'), page.url);
-  if (!candidates.length) throw new Error('geen afbeelding in de pagina (bot-bescherming of een pagina die met JavaScript wordt opgebouwd)');
-  let lastErr = new Error('afbeelding te klein of onbekend formaat');
-  for (const src of candidates) {
-    try { const name = saveThumb(await fetchLimited(src, imageOpts)); if (name) return name; }
-    catch (e) { lastErr = e; }
-  }
-  throw lastErr;
-}
-
-// Stap 2: laat een externe dienst de pagina openen en de afbeelding teruggeven
-async function thumbViaApi(pageUrl) {
-  const deadline = Date.now() + 8000;
-  const api = await fetchLimited(
-    `${THUMB_API_URL}${THUMB_API_URL.includes('?') ? '&' : '?'}url=${encodeURIComponent(pageUrl)}`,
-    { maxBytes: 300 * 1024, deadline, accept: (t) => t.includes('json') });
-  const src = JSON.parse(api.body.toString('utf8'))?.data?.image?.url;
-  if (typeof src !== 'string') throw new Error('de dienst vond geen afbeelding');
-  return saveThumb(await fetchLimited(src, { maxBytes: 3 * 1024 * 1024, deadline, accept: (t) => t.startsWith('image/') }));
+// Vraagt een preview-dienst (met echte browser) om de afbeelding van een pagina. Geeft de afbeeldings-URL of ''.
+async function previewServiceImage(pageUrl, deadline) {
+  const res = await fetchLimited(`${PREVIEW_API}?url=${encodeURIComponent(pageUrl)}`, {
+    maxBytes: 200 * 1024, deadline, accept: (t) => t.includes('json'),
+  });
+  const json = JSON.parse(res.body.toString('utf8'));
+  const src = json?.status === 'success' ? json.data?.image?.url : '';
+  return typeof src === 'string' ? src : '';
 }
 
 // Geeft de bestandsnaam van de opgeslagen thumbnail, of '' als er geen is gevonden.
 async function fetchThumbnail(pageUrl) {
+  const deadline = Date.now() + 15000;
+  let step = 'pagina';
+  let ua = USER_AGENTS[0];
   try {
-    const name = await thumbDirect(pageUrl);
-    if (name) { console.log(`[lijstje] thumbnail ok (direct): ${pageUrl}`); return name; }
+    // 1. Pagina zelf ophalen (bij een 403 met andere identiteiten)
+    let page = null, pageError = null;
+    for (const candidate of USER_AGENTS) {
+      try {
+        page = await fetchLimited(pageUrl, {
+          maxBytes: 600 * 1024, truncate: true, deadline, userAgent: candidate,
+          accept: (t) => t.startsWith('text/html') || t === 'application/xhtml+xml' || t.startsWith('image/'),
+        });
+        ua = candidate;
+        pageError = null;
+        break;
+      } catch (e) {
+        pageError = e;
+        if (!RETRY_STATUS.includes(e.status)) break;
+      }
+    }
+    // Adressen die we nooit doorgeven aan een externe dienst
+    if (pageError && (!PREVIEW_FALLBACK || /priv|toegestaan|ongeldige/i.test(pageError.message) || pageError.code === 'ENOTFOUND')) throw pageError;
+
+    let img = null, src = '';
+    if (page?.type.startsWith('image/')) img = page.truncated ? await fetchLimited(page.url, { maxBytes: 3 * 1024 * 1024, deadline, userAgent: ua, accept: (t) => t.startsWith('image/') }) : page;
+    else if (page) src = metaImage(page.body.toString('utf8'), page.url);
+
+    // 2. Geblokkeerd of geen og:image: preview-dienst proberen
+    if (!img && !src && PREVIEW_FALLBACK) {
+      step = 'preview-dienst';
+      src = await previewServiceImage(pageUrl, deadline);
+      if (src) console.log(`[lijstje] afbeelding voor ${pageUrl} via preview-dienst gevonden`);
+    }
+
+    // 3. Afbeelding ophalen
+    if (!img) {
+      if (!src) { console.log(`[lijstje] geen afbeelding gevonden voor ${pageUrl}`); return ''; }
+      step = 'afbeelding';
+      img = await fetchLimited(src, {
+        maxBytes: 3 * 1024 * 1024, deadline, userAgent: ua, referer: page?.url || pageUrl, accept: (t) => t.startsWith('image/'),
+      });
+    }
+    const ext = sniffImage(img.body);
+    if (!ext || img.body.length < 1500) return '';
+    return saveThumb(img.body);
   } catch (e) {
-    console.log(`[lijstje] thumbnail direct mislukt voor ${pageUrl}: ${e.message}`);
-    // Interne of ongeldige adressen sturen we nooit door naar een externe dienst
-    if (/^(privé|url niet toegestaan|ongeldige)/.test(e.message)) return '';
+    console.log(`[lijstje] geen thumbnail voor ${pageUrl} (${step}): ${e.message}`);
+    return '';
   }
-  if (THUMB_FALLBACK === 'microlink') {
-    try {
-      const name = await thumbViaApi(pageUrl);
-      if (name) { console.log(`[lijstje] thumbnail ok (microlink): ${pageUrl}`); return name; }
-    } catch (e) { console.log(`[lijstje] thumbnail microlink mislukt voor ${pageUrl}: ${e.message}`); }
-  }
-  return '';
+}
+
+// Haalt de thumbnail op de achtergrond op, zodat opslaan niet blijft hangen.
+function fetchThumbInBackground(id, url) {
+  fetchThumbnail(url).then((image) => {
+    const r = db.prepare("UPDATE items SET image = ?, thumb_tried = 1 WHERE id = ? AND url = ? AND image = ''").run(image, id, url);
+    if (!r.changes) removeThumb(image);
+  }).catch((e) => console.error(e));
+}
+
+// Slaat afbeeldingsdata op in DATA_DIR/thumbs en geeft de bestandsnaam terug.
+function saveThumb(buf) {
+  const name = `${crypto.randomBytes(12).toString('hex')}.${sniffImage(buf)}`;
+  fs.writeFileSync(path.join(THUMB_DIR, name), buf);
+  return name;
+}
+
+// Zelf gekozen afbeelding (data-URL uit de browser, daar al verkleind). null = niets meegestuurd.
+function parseUpload(v) {
+  if (typeof v !== 'string' || !v) return null;
+  const m = /^data:image\/(?:jpeg|png|webp);base64,([A-Za-z0-9+/]+={0,2})$/.exec(v);
+  const buf = m && Buffer.from(m[1], 'base64');
+  if (!buf || buf.length > 500 * 1024 || !sniffImage(buf)) throw new HttpError(400, 'Ongeldige afbeelding');
+  return buf;
 }
 
 function removeThumb(name) {
@@ -474,11 +460,16 @@ async function api(req, res, p) {
   }
 
   if (method === 'POST' && p === '/api/items') {
-    const it = cleanItem(await readJson(req));
-    const image = it.url ? await fetchThumbnail(it.url) : '';
-    const r = db.prepare('INSERT INTO items (user_id, title, url, note, price, image, thumb_tried) VALUES (?, ?, ?, ?, ?, ?, 1)')
-      .run(user.id, it.title, it.url, it.note, it.price, image);
-    return send(res, 201, mapItem(db.prepare('SELECT * FROM items WHERE id = ?').get(Number(r.lastInsertRowid))));
+    const b = await readJson(req, 700 * 1024);
+    const it = cleanItem(b);
+    const upload = parseUpload(b.image_data);
+    const image = upload ? saveThumb(upload) : '';
+    const fetchLater = !upload && !!it.url;
+    const r = db.prepare('INSERT INTO items (user_id, title, url, note, price, image, thumb_tried) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(user.id, it.title, it.url, it.note, it.price, image, fetchLater ? 0 : 1);
+    const id = Number(r.lastInsertRowid);
+    if (fetchLater) fetchThumbInBackground(id, it.url);
+    return send(res, 201, mapItem(db.prepare('SELECT * FROM items WHERE id = ?').get(id)));
   }
 
   if ((m = p.match(/^\/api\/items\/(\d+)$/))) {
@@ -486,14 +477,25 @@ async function api(req, res, p) {
     const row = db.prepare('SELECT * FROM items WHERE id = ? AND user_id = ?').get(id, user.id);
     if (!row) throw new HttpError(404, 'Niet gevonden');
     if (method === 'PUT') {
-      const it = cleanItem(await readJson(req));
+      const b = await readJson(req, 700 * 1024);
+      const it = cleanItem(b);
+      const upload = parseUpload(b.image_data);
       let image = row.image;
-      if (it.url !== row.url || (it.url && !row.image)) {
+      let fetchLater = false;
+      if (upload) {
         removeThumb(row.image);
-        image = it.url ? await fetchThumbnail(it.url) : '';
+        image = saveThumb(upload);
+      } else if (b.remove_image === true) {
+        removeThumb(row.image);
+        image = '';
+      } else if (it.url !== row.url || (it.url && !row.image)) {
+        removeThumb(row.image);
+        image = '';
+        fetchLater = !!it.url;
       }
-      db.prepare('UPDATE items SET title = ?, url = ?, note = ?, price = ?, image = ?, thumb_tried = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
-        .run(it.title, it.url, it.note, it.price, image, id);
+      db.prepare('UPDATE items SET title = ?, url = ?, note = ?, price = ?, image = ?, thumb_tried = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
+        .run(it.title, it.url, it.note, it.price, image, fetchLater ? 0 : 1, id);
+      if (fetchLater) fetchThumbInBackground(id, it.url);
       return send(res, 200, mapItem(db.prepare('SELECT * FROM items WHERE id = ?').get(id)));
     }
     if (method === 'DELETE') {
