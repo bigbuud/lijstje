@@ -157,7 +157,11 @@ function canView(viewer, targetId) {
 const THUMB_NAME = /^[a-f0-9]{24}\.(?:jpg|png|webp|gif)$/;
 const THUMB_MIME = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif' };
 
+// Alleen voor geautomatiseerde tests met een lokale nep-webserver; nooit in productie aanzetten.
+const ALLOW_PRIVATE = process.env.LIJSTJE_TEST_ALLOW_PRIVATE === '1';
+
 function isPrivateIp(ip) {
+  if (ALLOW_PRIVATE) return false;
   if (net.isIPv4(ip)) {
     const [a, b] = ip.split('.').map(Number);
     return a === 0 || a === 10 || a === 127 || a >= 224
@@ -201,7 +205,7 @@ function fetchLimited(startUrl, { maxBytes, deadline, accept, truncate = false, 
       let u;
       try { u = new URL(urlStr); } catch { return fail(new Error('ongeldige url')); }
       const host = u.hostname.replace(/^\[|\]$/g, '');
-      if (!/^https?:$/.test(u.protocol) || (u.port && u.port !== '80' && u.port !== '443')) return fail(new Error('url niet toegestaan'));
+      if (!/^https?:$/.test(u.protocol) || (!ALLOW_PRIVATE && u.port && u.port !== '80' && u.port !== '443')) return fail(new Error('url niet toegestaan'));
       if (net.isIP(host) && isPrivateIp(host)) return fail(new Error('privé-adres'));
       const lib = u.protocol === 'https:' ? https : http;
       current = lib.request(u, {
@@ -247,25 +251,55 @@ function fetchLimited(startUrl, { maxBytes, deadline, accept, truncate = false, 
 
 const decodeEntities = (v) => v.replace(/&#x27;|&#39;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 
-// Zoekt de afbeelding die de pagina zelf opgeeft (Open Graph / Twitter card)
-function metaImage(html, base) {
+function absUrl(v, base) {
+  try {
+    const u = new URL(v, base);
+    return u.protocol === 'http:' || u.protocol === 'https:' ? u.href : '';
+  } catch { return ''; }
+}
+
+// JSON-LD (schema.org): veel winkels zetten hun productfoto hier, ook zonder og:image
+function ldImages(html, base) {
+  const product = [], other = [];
+  const visit = (node, depth = 0) => {
+    if (!node || depth > 6) return;
+    if (Array.isArray(node)) return node.forEach((n) => visit(n, depth + 1));
+    if (typeof node !== 'object') return;
+    const isProduct = [].concat(node['@type'] || []).includes('Product');
+    for (const i of [].concat(node.image ?? [])) {
+      const v = typeof i === 'string' ? i : i && (i.url || i.contentUrl);
+      const a = typeof v === 'string' ? absUrl(v, base) : '';
+      if (a) (isProduct ? product : other).push(a);
+    }
+    for (const k of ['@graph', 'mainEntity', 'mainEntityOfPage', 'itemListElement', 'item']) visit(node[k], depth + 1);
+  };
+  const re = /<script\b[^>]*type\s*=\s*["']?application\/ld\+json["']?[^>]*>([\s\S]*?)<\/script>/gi;
+  let m;
+  while ((m = re.exec(html))) { try { visit(JSON.parse(m[1].trim())); } catch {} }
+  return [...product, ...other];
+}
+
+// Alle afbeeldingen die de pagina zelf aanwijst, op volgorde van betrouwbaarheid
+function imageCandidates(html, base) {
+  const out = [];
+  const add = (v) => { const a = v ? absUrl(v, base) : ''; if (a && !out.includes(a)) out.push(a); };
+  const attr = (tag, name) => {
+    const m = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i').exec(tag);
+    return m ? decodeEntities((m[1] ?? m[2]).trim()) : '';
+  };
   const wanted = ['og:image:secure_url', 'og:image', 'og:image:url', 'twitter:image', 'twitter:image:src'];
   const found = {};
   for (const tag of html.match(/<meta\b[^>]*>/gi) || []) {
-    const key = /\b(?:property|name)\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(tag);
-    const val = /\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(tag);
-    if (!key || !val) continue;
-    const k = (key[1] ?? key[2]).trim().toLowerCase();
-    if (wanted.includes(k) && !found[k]) found[k] = decodeEntities((val[1] ?? val[2]).trim());
+    const k = (attr(tag, 'property') || attr(tag, 'name')).toLowerCase();
+    if (wanted.includes(k) && !found[k]) found[k] = attr(tag, 'content');
   }
-  for (const k of wanted) {
-    if (!found[k]) continue;
-    try {
-      const u = new URL(found[k], base);
-      if (u.protocol === 'http:' || u.protocol === 'https:') return u.href;
-    } catch {}
+  for (const k of wanted) add(found[k]);
+  ldImages(html, base).forEach(add);
+  for (const tag of html.match(/<link\b[^>]*>/gi) || []) if (/image_src/i.test(attr(tag, 'rel'))) add(attr(tag, 'href'));
+  for (const tag of html.match(/<(?:meta|img)\b[^>]*>/gi) || []) {
+    if (attr(tag, 'itemprop').toLowerCase() === 'image') add(attr(tag, 'content') || attr(tag, 'src'));
   }
-  return '';
+  return out.slice(0, 4);
 }
 
 function sniffImage(b) {
@@ -277,42 +311,75 @@ function sniffImage(b) {
   return null;
 }
 
+// Terugval: een externe link-preview-dienst (die de pagina met een echte browser opent).
+// Uitzetten kan met THUMB_FALLBACK=off. Dan blijft de link-URL binnen je eigen netwerk.
+const THUMB_FALLBACK = (process.env.THUMB_FALLBACK || 'microlink').toLowerCase();
+const THUMB_API_URL = process.env.THUMB_API_URL || 'https://api.microlink.io/';
+
+function saveThumb(img) {
+  const ext = sniffImage(img.body);
+  if (!ext || img.body.length < 1500) return '';
+  const name = `${crypto.randomBytes(12).toString('hex')}.${ext}`;
+  fs.writeFileSync(path.join(THUMB_DIR, name), img.body);
+  return name;
+}
+
+// Stap 1: de pagina zelf ophalen en de afbeelding eruit halen
+async function thumbDirect(pageUrl) {
+  const deadline = Date.now() + 6000;
+  let page, ua;
+  for (const candidate of USER_AGENTS) {
+    try {
+      page = await fetchLimited(pageUrl, {
+        maxBytes: 600 * 1024, truncate: true, deadline, userAgent: candidate,
+        accept: (t) => t.startsWith('text/html') || t === 'application/xhtml+xml' || t.startsWith('image/'),
+      });
+      ua = candidate;
+      break;
+    } catch (e) {
+      if (!RETRY_STATUS.includes(e.status) || candidate === USER_AGENTS[USER_AGENTS.length - 1]) throw e;
+    }
+  }
+  const imageOpts = { maxBytes: 3 * 1024 * 1024, deadline, userAgent: ua, referer: page.url, accept: (t) => t.startsWith('image/') };
+  if (page.type.startsWith('image/')) return saveThumb(page.truncated ? await fetchLimited(page.url, imageOpts) : page);
+  const candidates = imageCandidates(page.body.toString('utf8'), page.url);
+  if (!candidates.length) throw new Error('geen afbeelding in de pagina (bot-bescherming of een pagina die met JavaScript wordt opgebouwd)');
+  let lastErr = new Error('afbeelding te klein of onbekend formaat');
+  for (const src of candidates) {
+    try { const name = saveThumb(await fetchLimited(src, imageOpts)); if (name) return name; }
+    catch (e) { lastErr = e; }
+  }
+  throw lastErr;
+}
+
+// Stap 2: laat een externe dienst de pagina openen en de afbeelding teruggeven
+async function thumbViaApi(pageUrl) {
+  const deadline = Date.now() + 8000;
+  const api = await fetchLimited(
+    `${THUMB_API_URL}${THUMB_API_URL.includes('?') ? '&' : '?'}url=${encodeURIComponent(pageUrl)}`,
+    { maxBytes: 300 * 1024, deadline, accept: (t) => t.includes('json') });
+  const src = JSON.parse(api.body.toString('utf8'))?.data?.image?.url;
+  if (typeof src !== 'string') throw new Error('de dienst vond geen afbeelding');
+  return saveThumb(await fetchLimited(src, { maxBytes: 3 * 1024 * 1024, deadline, accept: (t) => t.startsWith('image/') }));
+}
+
 // Geeft de bestandsnaam van de opgeslagen thumbnail, of '' als er geen is gevonden.
 async function fetchThumbnail(pageUrl) {
-  const deadline = Date.now() + 8000;
-  let step = 'pagina';
   try {
-    let page, ua;
-    for (const candidate of USER_AGENTS) {
-      try {
-        page = await fetchLimited(pageUrl, {
-          maxBytes: 600 * 1024, truncate: true, deadline, userAgent: candidate,
-          accept: (t) => t.startsWith('text/html') || t === 'application/xhtml+xml' || t.startsWith('image/'),
-        });
-        ua = candidate;
-        break;
-      } catch (e) {
-        if (!RETRY_STATUS.includes(e.status) || candidate === USER_AGENTS[USER_AGENTS.length - 1]) throw e;
-      }
-    }
-    step = 'afbeelding';
-    const imageOpts = { maxBytes: 3 * 1024 * 1024, deadline, userAgent: ua, referer: page.url, accept: (t) => t.startsWith('image/') };
-    let img;
-    if (page.type.startsWith('image/')) img = page.truncated ? await fetchLimited(page.url, imageOpts) : page;
-    else {
-      const src = metaImage(page.body.toString('utf8'), page.url);
-      if (!src) { console.log(`[lijstje] geen og:image gevonden op ${pageUrl}`); return ''; }
-      img = await fetchLimited(src, imageOpts);
-    }
-    const ext = sniffImage(img.body);
-    if (!ext || img.body.length < 1500) return '';
-    const name = `${crypto.randomBytes(12).toString('hex')}.${ext}`;
-    fs.writeFileSync(path.join(THUMB_DIR, name), img.body);
-    return name;
+    const name = await thumbDirect(pageUrl);
+    if (name) { console.log(`[lijstje] thumbnail ok (direct): ${pageUrl}`); return name; }
   } catch (e) {
-    console.log(`[lijstje] geen thumbnail voor ${pageUrl} (${step}): ${e.message}`);
-    return '';
+    console.log(`[lijstje] thumbnail direct mislukt voor ${pageUrl}: ${e.message}`);
+    // Interne of ongeldige adressen sturen we nooit door naar een externe dienst
+    if (/^(privé|url niet toegestaan|ongeldige)/.test(e.message)) return '';
   }
+  if (THUMB_FALLBACK === 'microlink') {
+    try {
+      const name = await thumbViaApi(pageUrl);
+      if (name) { console.log(`[lijstje] thumbnail ok (microlink): ${pageUrl}`); return name; }
+    } catch (e) { console.log(`[lijstje] thumbnail microlink mislukt voor ${pageUrl}: ${e.message}`); }
+  }
+  return '';
 }
 
 function removeThumb(name) {

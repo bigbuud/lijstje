@@ -47,6 +47,19 @@ Lokaal bouwen zonder GitHub Actions kan ook: zet `build: .` in plaats van `image
   maar het "kopieer"-knopje valt dan terug op selecteren en kopiëren.
 - Links worden in de database leesbaar bewaard, zodat de beheerder ze opnieuw kan tonen.
 
+## Thumbnails bij links
+
+Bij een link haalt de server automatisch een afbeelding op en bewaart die in `data/thumbs`. Dat gaat in twee stappen:
+
+1. **Direct:** de pagina wordt zelf opgehaald (als Chrome, en bij een weigering als de preview-crawler van Facebook/Twitter).
+   De afbeelding komt uit `og:image`, `twitter:image`, de JSON-LD-productgegevens of `itemprop="image"`.
+2. **Terugval:** lukt dat niet (bot-bescherming, pagina's die met JavaScript worden opgebouwd), dan vraagt de server
+   [Microlink](https://microlink.io) om de pagina met een echte browser te openen en de afbeelding terug te geven.
+   De gratis versie heeft een dagelijkse limiet; dat volstaat, want de terugval wordt alleen gebruikt als stap 1 mislukt.
+
+Wil je niet dat links naar een externe dienst gaan, zet dan `THUMB_FALLBACK=off`. Interne adressen worden nooit opgehaald of doorgestuurd.
+In de logs staat per link of het gelukt is: `docker logs lijstje | grep thumbnail`.
+
 ## Back-up
 
 Alles zit in `/volume1/docker/lijstje/data` (`lijstje.db`, plus `-wal`/`-shm` bestanden). Stop de container en kopieer de map,
