@@ -1,0 +1,18 @@
+services:
+  lijstje:
+    image: ghcr.io/bigbuud/lijstje:latest
+    # Liever lokaal bouwen vanuit de repo? Haal de regel hierboven weg en gebruik:
+    # build: .
+    container_name: lijstje
+    restart: unless-stopped
+    # Zelfde gebruiker/groep als je andere containers op de NAS (PUID/PGID)
+    user: "1026:100"
+    ports:
+      - "8090:3000"
+    environment:
+      - TZ=Europe/Brussels
+      - ADMIN_NAME=Roel
+      # Voor de link in de logs bij de eerste start (pas aan naar jouw adres):
+      # - BASE_URL=https://lijstje.jouwdomein.be
+    volumes:
+      - /volume1/docker/lijstje/data:/data

@@ -1,0 +1,9 @@
+{
+  "name": "lijstje",
+  "version": "1.0.0",
+  "description": "Wenslijstjes en kado-ideetjes delen met huisgenoten, familie en collega's",
+  "private": true,
+  "main": "server.js",
+  "engines": { "node": ">=22.13" },
+  "scripts": { "start": "node server.js" }
+}

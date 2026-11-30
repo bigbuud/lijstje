@@ -1,0 +1,6 @@
+.git
+.github
+data
+node_modules
+README.md
+docker-compose.yml
