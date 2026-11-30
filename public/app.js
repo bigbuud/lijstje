@@ -172,9 +172,9 @@ async function viewMine() {
   const load = () => run(async () => {
     const data = await api('GET', `/api/lists/${state.me.id}`);
     list.replaceChildren(
-      data.items.length
+      ...(data.items.length
         ? data.items.map((it) => itemCard(it, true, load))
-        : h('div', { class: 'empty' }, 'Je lijstje is nog leeg. Voeg hierboven je eerste idee toe.')
+        : [h('div', { class: 'empty' }, 'Je lijstje is nog leeg. Voeg hierboven je eerste idee toe.')])
     );
   });
   box.append(
@@ -214,9 +214,9 @@ async function viewPerson(id) {
     box.append(
       h('p', null, h('a', { href: '#/people' }, '‹ Terug')),
       h('h1', null, `Lijstje van ${data.user.name}`),
-      data.items.length
+      ...(data.items.length
         ? data.items.map((it) => itemCard(it, false, () => {}))
-        : h('div', { class: 'empty' }, `${data.user.name} heeft nog niets op het lijstje gezet.`)
+        : [h('div', { class: 'empty' }, `${data.user.name} heeft nog niets op het lijstje gezet.`)])
     );
   }).then(() => {
     if (!box.childNodes.length) box.append(h('p', null, h('a', { href: '#/people' }, '‹ Terug')));
@@ -319,12 +319,12 @@ async function viewAdmin() {
       h('h1', null, 'Beheer'),
       h('h2', null, 'Gebruikers'),
       h('div', { class: 'card' }, addUser),
-      userCards,
+      ...userCards,
       h('h2', null, 'Groepen'),
       h('p', { class: 'muted small' },
         'Mensen zien elkaars lijstje als ze samen in minstens één groep zitten. Als beheerder zie jij iedereen.'),
       h('div', { class: 'card' }, addGroup),
-      groups.length ? groupCards : h('div', { class: 'empty' }, 'Nog geen groepen.')
+      ...(groups.length ? groupCards : [h('div', { class: 'empty' }, 'Nog geen groepen.')])
     );
   });
 }
