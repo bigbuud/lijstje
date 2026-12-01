@@ -110,6 +110,8 @@ db.exec(`
   const cols = db.prepare('PRAGMA table_info(items)').all().map((c) => c.name);
   if (!cols.includes('image')) db.exec("ALTER TABLE items ADD COLUMN image TEXT NOT NULL DEFAULT ''");
   if (!cols.includes('thumb_tried')) db.exec('ALTER TABLE items ADD COLUMN thumb_tried INTEGER NOT NULL DEFAULT 0');
+  // Meerdere links per item: `url` blijft de eerste link (en bron van de thumbnail), `links` bevat de extra links als JSON-lijst
+  if (!cols.includes('links')) db.exec("ALTER TABLE items ADD COLUMN links TEXT NOT NULL DEFAULT '[]'");
 }
 const THUMB_DIR = path.join(DATA_DIR, 'thumbs');
 fs.mkdirSync(THUMB_DIR, { recursive: true });
@@ -498,19 +500,30 @@ async function backfillThumbs() {
   }
 }
 
+const MAX_LINKS = 10;
+
+function cleanUrl(v) {
+  let url = str(v, 500);
+  if (!url) return '';
+  if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
+  try {
+    const u = new URL(url);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') throw 0;
+    return u.href;
+  } catch { throw new HttpError(400, 'Ongeldige link'); }
+}
+
 function cleanItem(b) {
   const title = str(b.title, 200);
   if (!title) throw new HttpError(400, 'Titel is verplicht');
-  let url = str(b.url, 500);
-  if (url) {
-    if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
-    try {
-      const u = new URL(url);
-      if (u.protocol !== 'http:' && u.protocol !== 'https:') throw 0;
-      url = u.href;
-    } catch { throw new HttpError(400, 'Ongeldige link'); }
+  // `urls` (lijst) heeft voorrang; `url` (één link) blijft werken voor oudere clients
+  const urls = [];
+  for (const v of Array.isArray(b.urls) ? b.urls : [b.url]) {
+    const u = cleanUrl(v);
+    if (u && !urls.includes(u)) urls.push(u);
   }
-  return { title, url, note: str(b.note, 1000), price: str(b.price, 40) };
+  if (urls.length > MAX_LINKS) throw new HttpError(400, `Maximaal ${MAX_LINKS} links per idee`);
+  return { title, url: urls[0] || '', links: JSON.stringify(urls.slice(1)), note: str(b.note, 1000), price: str(b.price, 40) };
 }
 
 function cleanName(v) {
@@ -519,8 +532,14 @@ function cleanName(v) {
   return name;
 }
 
+function allUrls(r) {
+  let extra = [];
+  try { const v = JSON.parse(r.links || '[]'); if (Array.isArray(v)) extra = v.filter((x) => typeof x === 'string'); } catch {}
+  return [r.url, ...extra].filter(Boolean);
+}
+
 const mapItem = (r) => ({
-  id: r.id, title: r.title, url: r.url, note: r.note, price: r.price, created_at: r.created_at,
+  id: r.id, title: r.title, url: r.url, urls: allUrls(r), note: r.note, price: r.price, created_at: r.created_at,
   image: r.image ? `/thumbs/${r.image}` : '',
   // true zolang de server nog bezig is met het ophalen van de thumbnail
   pending: !!r.url && !r.image && r.thumb_tried === 0,
@@ -583,8 +602,8 @@ async function api(req, res, p) {
     const upload = parseUpload(b.image_data);
     const image = upload ? saveThumb(upload) : '';
     const fetchLater = !upload && !!it.url;
-    const r = db.prepare('INSERT INTO items (user_id, title, url, note, price, image, thumb_tried) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(user.id, it.title, it.url, it.note, it.price, image, fetchLater ? 0 : 1);
+    const r = db.prepare('INSERT INTO items (user_id, title, url, links, note, price, image, thumb_tried) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(user.id, it.title, it.url, it.links, it.note, it.price, image, fetchLater ? 0 : 1);
     const id = Number(r.lastInsertRowid);
     if (fetchLater) fetchThumbInBackground(id, it.url);
     return send(res, 201, mapItem(db.prepare('SELECT * FROM items WHERE id = ?').get(id)));
@@ -611,8 +630,8 @@ async function api(req, res, p) {
         image = '';
         fetchLater = !!it.url;
       }
-      db.prepare('UPDATE items SET title = ?, url = ?, note = ?, price = ?, image = ?, thumb_tried = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
-        .run(it.title, it.url, it.note, it.price, image, fetchLater ? 0 : 1, id);
+      db.prepare('UPDATE items SET title = ?, url = ?, links = ?, note = ?, price = ?, image = ?, thumb_tried = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
+        .run(it.title, it.url, it.links, it.note, it.price, image, fetchLater ? 0 : 1, id);
       if (fetchLater) fetchThumbInBackground(id, it.url);
       return send(res, 200, mapItem(db.prepare('SELECT * FROM items WHERE id = ?').get(id)));
     }
