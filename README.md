@@ -43,7 +43,7 @@ Lokaal bouwen zonder GitHub Actions kan ook: zet `build: .` in plaats van `image
 ## Persoonlijke links
 
 Gewone gebruikers krijgen een grappige zin als link, bijvoorbeeld
-`https://lijstje.linlau.be/u/harige-ijskoude-bij-tekent-boeken-8418`
+`https://SERVER/u/harige-ijskoude-bij-tekent-boeken-8418`
 (twee bijvoeglijke naamwoorden, een dier, een werkwoord, een ding en een getal van vier cijfers).
 
 - De woorden worden **willekeurig** gekozen door de server. Zelfbedachte zinnen zijn bewust niet mogelijk: die zijn te raden.
@@ -70,5 +70,5 @@ of neem hem op in je Hyper Backup-taak.
 
 ```
 node server.js            # poort 3000, data in ./data
-ADMIN_NAME=Roel PORT=8090 DATA_DIR=/tmp/lijstje node server.js
+ADMIN_NAME="ADMINNAME" PORT=8090 DATA_DIR=/tmp/lijstje node server.js
 ```
