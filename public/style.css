@@ -9,6 +9,7 @@
   --accent-soft: #ffedd5;
   --danger: #b91c1c;
   --radius: 14px;
+  --wash: rgba(255, 247, 237, .7); /* lichte sluier over de pakjes-wallpaper, zodat tekst leesbaar blijft */
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -21,32 +22,49 @@
     --accent-text: #1c1917;
     --accent-soft: #431407;
     --danger: #f87171;
+    --wash: rgba(28, 25, 23, .8);
   }
 }
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
 body {
   margin: 0;
-  background: var(--bg);
+  min-height: 100vh;
+  background-color: var(--bg);
+  background-image: linear-gradient(var(--wash), var(--wash)), url('/pakjes.svg');
+  background-size: auto, 360px 360px;
   color: var(--text);
   font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   padding-bottom: env(safe-area-inset-bottom);
 }
 .wrap { max-width: 720px; margin: 0 auto; padding: 0 16px 48px; }
 
+/* Feestelijke banner: hier is de pakjes-wallpaper vol zichtbaar */
 header.top {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  padding: calc(14px + env(safe-area-inset-top)) 0 10px;
+  margin-top: calc(12px + env(safe-area-inset-top));
+  padding: 22px 14px;
+  border-radius: 18px;
+  background: var(--accent-soft) url('/pakjes.svg') 0 0 / 300px 300px;
+  box-shadow: 0 1px 0 var(--line);
 }
-.brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 1.25rem; }
+.brand {
+  display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 1.25rem;
+  background: var(--card); padding: 6px 16px 6px 8px; border-radius: 999px;
+}
 .brand img { width: 32px; height: 32px; border-radius: 8px; }
-.who { color: var(--muted); font-size: .9rem; text-align: right; }
-.who button { margin-left: 8px; }
-
-nav.tabs { display: flex; gap: 6px; margin: 4px 0 18px; border-bottom: 1px solid var(--line); }
+.who {
+  color: var(--text); font-size: .9rem; text-align: right;
+  background: var(--card); padding: 4px 6px 4px 14px; border-radius: 999px;
+}
+.who button { margin-left: 4px; }
+nav.tabs {
+  display: flex; gap: 6px; margin: 12px 0 18px; padding: 0 8px; overflow-x: auto;
+  background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+}
 nav.tabs a {
   padding: 10px 14px; text-decoration: none; color: var(--muted); font-weight: 600;
-  border-bottom: 3px solid transparent; margin-bottom: -1px;
+  border-bottom: 3px solid transparent; white-space: nowrap;
 }
 nav.tabs a.active { color: var(--accent); border-bottom-color: var(--accent); }
 
@@ -125,7 +143,11 @@ details.card .body { margin-top: 12px; display: grid; gap: 10px; }
 .checks label { display: flex; align-items: center; gap: 8px; color: var(--text); font-weight: 500; font-size: .95rem; }
 
 .empty { text-align: center; color: var(--muted); padding: 28px 12px; }
-.login { max-width: 420px; margin: 18vh auto 0; text-align: center; padding: 0 20px; }
+.login {
+  max-width: 420px; margin: 14vh 16px 0; text-align: center; padding: 28px 24px;
+  background: var(--card); border: 1px solid var(--line); border-radius: 22px;
+}
+@media (min-width: 452px) { .login { margin-left: auto; margin-right: auto; } }
 .login img { width: 72px; height: 72px; border-radius: 18px; }
 
 #toast {
