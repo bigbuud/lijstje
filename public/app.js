@@ -107,11 +107,16 @@ async function logout() {
   renderLogin();
 }
 
+// Toont bij meerdere links de winkelnaam (bv. bol.com) in plaats van overal "Bekijk link"
+function hostName(u) {
+  try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return 'link'; }
+}
+
 function itemCard(item, own, reload) {
   const card = h('div', { class: 'card' });
   const view = () => {
     const thumb = item.image
-      ? h('a', { class: 'item-thumb', href: item.url || null, target: '_blank', rel: 'noopener noreferrer' },
+      ? h('a', { class: 'item-thumb', href: item.urls[0] || null, target: '_blank', rel: 'noopener noreferrer' },
         h('img', { src: item.image, alt: '', loading: 'lazy', onerror: (e) => e.target.parentNode.remove() }))
       : null;
     card.replaceChildren(
@@ -119,9 +124,10 @@ function itemCard(item, own, reload) {
         thumb,
         h('div', { class: 'item-main' },
           h('div', { class: 'item-title' }, item.title),
-          (item.price || item.url) && h('div', { class: 'item-meta' },
+          (item.price || item.urls.length > 0) && h('div', { class: 'item-meta' },
             item.price && h('span', null, item.price),
-            item.url && h('a', { href: item.url, target: '_blank', rel: 'noopener noreferrer' }, 'Bekijk link ↗')
+            item.urls.map((u) => h('a', { href: u, target: '_blank', rel: 'noopener noreferrer' },
+              (item.urls.length > 1 ? hostName(u) : 'Bekijk link') + ' ↗'))
           ),
           item.note && h('p', { class: 'item-note' }, item.note))),
       own && h('div', { class: 'actions' },
@@ -162,7 +168,28 @@ async function imageToDataUrl(file) {
 
 function itemForm(item, onSave, onCancel) {
   const title = h('input', { type: 'text', value: item?.title || '', maxlength: 200, required: true, placeholder: 'Bijv. Wandelschoenen maat 43' });
-  const url = h('input', { type: 'text', value: item?.url || '', maxlength: 500, placeholder: 'https://…', inputmode: 'url' });
+  // Eén of meer links: elke link een eigen regel, met "+ Nog een link"
+  const urlRows = [];
+  const urlLabel = h('label', null, 'Links (optioneel)');
+  const addUrl = h('button', { type: 'button', onclick: () => addUrlRow('', true) }, '+ Nog een link');
+  const addUrlRow = (value, focus) => {
+    const input = h('input', { type: 'text', value, maxlength: 500, placeholder: 'https://…', inputmode: 'url' });
+    const row = h('div', { class: 'linkbox' }, input,
+      h('button', {
+        type: 'button', 'aria-label': 'Link verwijderen', title: 'Link verwijderen',
+        onclick: () => {
+          if (urlRows.length === 1) { input.value = ''; return; }
+          urlRows.splice(urlRows.indexOf(input), 1);
+          row.remove();
+        },
+      }, '✕'));
+    urlRows.push(input);
+    urlLabel.insertBefore(row, addUrl);
+    if (focus) input.focus();
+  };
+  urlLabel.append(addUrl);
+  const startUrls = item?.urls?.length ? item.urls : [''];
+  startUrls.forEach((u) => addUrlRow(u, false));
   const price = h('input', { type: 'text', value: item?.price || '', maxlength: 40, placeholder: 'Bijv. ± €50' });
   const note = h('textarea', { maxlength: 1000, placeholder: 'Kleur, maat, winkel, …' });
   note.value = item?.note || '';
@@ -189,7 +216,8 @@ function itemForm(item, onSave, onCancel) {
   const save = h('button', { class: 'primary', type: 'submit' }, item ? 'Opslaan' : 'Toevoegen');
   const form = h('form', { class: 'stack' },
     h('label', null, 'Wat wil je?', title),
-    h('div', { class: 'row' }, h('label', null, 'Link (optioneel)', url), h('label', null, 'Prijs (optioneel)', price)),
+    urlLabel,
+    h('label', null, 'Prijs (optioneel)', price),
     h('details', { class: 'more', open: !!item?.image },
       h('summary', null, 'Zelf een afbeelding kiezen (meestal niet nodig)'),
       h('div', { class: 'stack' },
@@ -210,10 +238,14 @@ function itemForm(item, onSave, onCancel) {
     save.disabled = true;
     run(async () => {
       await onSave({
-        title: title.value, url: url.value, price: price.value, note: note.value,
+        title: title.value, urls: urlRows.map((i) => i.value), price: price.value, note: note.value,
         image_data: imageData, remove_image: removeImage,
       });
-      if (!item) { form.reset(); imageData = null; removeImage = false; refreshPreview(); }
+      if (!item) {
+        form.reset(); imageData = null; removeImage = false; refreshPreview();
+        // Extra linkregels weghalen: alleen de eerste blijft
+        while (urlRows.length > 1) urlRows.pop().parentNode.remove();
+      }
     }).finally(() => { save.disabled = false; });
   });
   return form;
@@ -250,7 +282,7 @@ async function viewMine() {
     h('div', { class: 'card' }, itemForm(null, async (data) => {
       const saved = await api('POST', '/api/items', data);
       load();
-      if (saved.url && !saved.image) refreshLater();
+      if (saved.urls.length && !saved.image) refreshLater();
     })),
     h('h2', null, 'Mijn ideeën'),
     list
