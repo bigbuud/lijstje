@@ -16,6 +16,62 @@ const BASE_URL = (process.env.BASE_URL || '').replace(/\/+$/, '');
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const COOKIE = 'lijstje';
 
+// ---------- Grappige persoonlijke links ----------
+// Link = twee bijvoeglijke naamwoorden + dier + werkwoord + ding + getal, bv.
+//   /u/sluwe-dansende-pinguin-bakt-pannenkoeken-4821
+// Alles wordt willekeurig gekozen met crypto.randomInt (geen zelfbedachte zinnen: die zijn te raden).
+// Elke lijst telt precies 64 woorden: 6 bits per woord. Samen met het getal is dat ±43 bits;
+// de rem op foute pogingen (zie login) maakt raden in de praktijk onmogelijk.
+const WORDS = {
+  adj: ['stoute', 'sluwe', 'dolle', 'gekke', 'slimme', 'zwevende', 'dansende', 'paarse', 'roze', 'gele', 'groene', 'blauwe',
+    'rode', 'oranje', 'gestreepte', 'gevlekte', 'harige', 'kale', 'dikke', 'dunne', 'kleine', 'grote', 'snelle', 'trage',
+    'luie', 'vrolijke', 'boze', 'blije', 'slaperige', 'hongerige', 'dorstige', 'bange', 'dappere', 'trotse', 'mopperige',
+    'grappige', 'rare', 'vliegende', 'rennende', 'zingende', 'lachende', 'springende', 'snurkende', 'zwemmende',
+    'fluisterende', 'glimmende', 'magische', 'geheime', 'stiekeme', 'verdwaalde', 'vergeetachtige', 'ijskoude',
+    'gloeiende', 'flauwe', 'bijdehante', 'eigenwijze', 'koppige', 'vriendelijke', 'sportieve', 'muzikale', 'kriebelige',
+    'sprankelende', 'bonte', 'gezellige'],
+  animal: ['pinguin', 'eend', 'kat', 'koe', 'giraf', 'olifant', 'kikker', 'schildpad', 'haan', 'kip', 'geit', 'ezel', 'hond',
+    'muis', 'rat', 'mol', 'egel', 'vos', 'wolf', 'beer', 'panda', 'koala', 'kangoeroe', 'zebra', 'leeuw', 'tijger', 'aap',
+    'gorilla', 'papegaai', 'uil', 'valk', 'mus', 'meeuw', 'pelikaan', 'flamingo', 'zwaan', 'gans', 'kalkoen', 'struisvogel',
+    'slak', 'kever', 'mier', 'bij', 'wesp', 'vlieg', 'mug', 'spin', 'krab', 'kreeft', 'inktvis', 'octopus', 'walvis',
+    'dolfijn', 'zeehond', 'walrus', 'haai', 'kameel', 'lama', 'hamster', 'cavia', 'fret', 'kameleon', 'slang', 'pad'],
+  verb: ['eet', 'bakt', 'bouwt', 'verzamelt', 'wast', 'poetst', 'verkoopt', 'zoekt', 'vindt', 'verstopt', 'schildert',
+    'tekent', 'koopt', 'bestelt', 'deelt', 'repareert', 'sorteert', 'telt', 'tilt', 'draagt', 'gooit', 'vangt', 'rolt',
+    'stapelt', 'schudt', 'kookt', 'snijdt', 'schilt', 'plukt', 'plant', 'zaait', 'oogst', 'pakt', 'wikkelt', 'verpakt',
+    'strijkt', 'vouwt', 'knipt', 'plakt', 'kleurt', 'bewaakt', 'bewondert', 'aait', 'knuffelt', 'verwarmt', 'frituurt',
+    'brouwt', 'roert', 'proeft', 'serveert', 'stuurt', 'wiegt', 'meet', 'jaagt op', 'ruilt', 'versiert', 'poseert met',
+    'danst met', 'zingt voor', 'zwaait naar', 'fluistert tegen', 'wacht op', 'droomt van', 'lacht om'],
+  thing: ['pannenkoeken', 'wafels', 'frieten', 'pizzas', 'spaghetti', 'kaas', 'chocola', 'appeltaarten', 'worstenbroodjes',
+    'croissants', 'pindakaas', 'ijsjes', 'snoepjes', 'sokken', 'laarzen', 'hoeden', 'pyjamas', 'regenjassen', 'fietsen',
+    'ballonnen', 'pannen', 'kussens', 'bouwblokken', 'knikkers', 'puzzels', 'boeken', 'kaarsjes', 'cadeautjes', 'strikken',
+    'linten', 'kerstballen', 'sneeuwballen', 'paaseieren', 'pompoenen', 'tulpen', 'taartjes', 'koekjes', 'bonbons',
+    'marshmallows', 'spruitjes', 'worteltjes', 'bananen', 'citroenen', 'meloenen', 'aardbeien', 'frambozen', 'kersen',
+    'druiven', 'tomaten', 'aardappelen', 'uien', 'komkommers', 'stropdassen', 'zonnebrillen', 'pantoffels', 'knuffels',
+    'trompetten', 'tamboerijnen', 'bellen', 'wekkers', 'klokken', 'lampen', 'emmers', 'bezems'],
+};
+const NUMBER_RANGE = [1000, 10000]; // vier cijfers
+
+function phraseBits() {
+  const a = WORDS.adj.length;
+  return Math.log2(a * (a - 1) * WORDS.animal.length * WORDS.verb.length * WORDS.thing.length * (NUMBER_RANGE[1] - NUMBER_RANGE[0]));
+}
+
+if (process.argv.includes('--phrase-info')) {
+  const sizes = Object.entries(WORDS).map(([k, v]) => `${k}=${v.length}`).join(' ');
+  const dupes = Object.entries(WORDS).filter(([, v]) => new Set(v).size !== v.length).map(([k]) => k);
+  console.log(`${sizes} bits=${phraseBits().toFixed(1)} dubbel=${dupes.join(',') || 'geen'}`);
+  process.exit(0);
+}
+
+const pick = (list) => list[crypto.randomInt(list.length)];
+function newPhrase() {
+  const a1 = pick(WORDS.adj);
+  let a2;
+  do { a2 = pick(WORDS.adj); } while (a2 === a1);
+  const words = [a1, a2, pick(WORDS.animal), pick(WORDS.verb), pick(WORDS.thing), crypto.randomInt(NUMBER_RANGE[0], NUMBER_RANGE[1])];
+  return words.join('-').replace(/ /g, '-');
+}
+
 fs.mkdirSync(DATA_DIR, { recursive: true });
 const db = new DatabaseSync(path.join(DATA_DIR, 'lijstje.db'));
 db.exec(`
@@ -63,6 +119,15 @@ class HttpError extends Error {
 }
 
 const newToken = () => crypto.randomBytes(18).toString('base64url');
+// Gewone gebruikers krijgen een grappige zin-link; beheerders houden een lange willekeurige link (meer rechten = sterker).
+function newLoginToken(isAdmin) {
+  if (isAdmin) return newToken();
+  for (let i = 0; i < 20; i++) {
+    const t = newPhrase();
+    if (!db.prepare('SELECT 1 FROM users WHERE token = ?').get(t)) return t;
+  }
+  return newToken();
+}
 const str = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 const linkPath = (token) => `/u/${token}`;
 const fullLink = (token) => `${BASE_URL || `http://<nas-ip>:${PORT}`}${linkPath(token)}`;
@@ -569,7 +634,7 @@ async function api(req, res, p) {
 
     if (method === 'POST' && p === '/api/admin/users') {
       const name = cleanName((await readJson(req)).name);
-      const r = db.prepare('INSERT INTO users (name, token) VALUES (?, ?)').run(name, newToken());
+      const r = db.prepare('INSERT INTO users (name, token) VALUES (?, ?)').run(name, newLoginToken(false));
       const u = db.prepare('SELECT id, name, token, is_admin FROM users WHERE id = ?').get(Number(r.lastInsertRowid));
       return send(res, 201, { id: u.id, name: u.name, is_admin: !!u.is_admin, path: linkPath(u.token) });
     }
@@ -593,9 +658,10 @@ async function api(req, res, p) {
 
     if (method === 'POST' && (m = p.match(/^\/api\/admin\/users\/(\d+)\/token$/))) {
       const id = Number(m[1]);
-      const token = newToken();
-      const r = db.prepare('UPDATE users SET token = ? WHERE id = ?').run(token, id);
-      if (!r.changes) throw new HttpError(404, 'Niet gevonden');
+      const target = db.prepare('SELECT is_admin FROM users WHERE id = ?').get(id);
+      if (!target) throw new HttpError(404, 'Niet gevonden');
+      const token = newLoginToken(!!target.is_admin);
+      db.prepare('UPDATE users SET token = ? WHERE id = ?').run(token, id);
       return send(res, 200, { path: linkPath(token) });
     }
 
@@ -645,9 +711,30 @@ async function api(req, res, p) {
 }
 
 // ---------- Login via persoonlijke link ----------
+// Rem op raden: te veel foute links in korte tijd (door iedereen samen) blokkeert het inloggen via een link
+// tijdelijk, ook voor goede links. Wie al ingelogd is (cookie) merkt hier niets van.
+const FAIL_WINDOW_MS = Number(process.env.LOGIN_FAIL_WINDOW_MS) || 10 * 60 * 1000;
+const FAIL_MAX = Number(process.env.LOGIN_FAIL_MAX) || 20;
+const failedLogins = [];
+function loginBlocked() {
+  const now = Date.now();
+  while (failedLogins.length && now - failedLogins[0] > FAIL_WINDOW_MS) failedLogins.shift();
+  return failedLogins.length >= FAIL_MAX;
+}
+
 function login(req, res, token) {
-  const u = db.prepare('SELECT id FROM users WHERE token = ?').get(token);
-  if (!u) return send(res, 404, 'Deze link is niet (meer) geldig. Vraag een nieuwe link aan de beheerder.');
+  if (loginBlocked()) {
+    console.warn(`[lijstje] te veel foute links (${failedLogins.length} in ${Math.round(FAIL_WINDOW_MS / 60000)} min): inloggen via link tijdelijk geblokkeerd`);
+    return send(res, 429, 'Te veel pogingen. Probeer het over enkele minuten opnieuw.', { 'Retry-After': String(Math.ceil(FAIL_WINDOW_MS / 1000)) });
+  }
+  const find = (t) => db.prepare('SELECT id FROM users WHERE token = ?').get(t);
+  let u = find(token);
+  // Zinnen zijn kleine letters: een telefoon die een hoofdletter vooraan zet, is geen probleem
+  if (!u && token !== token.toLowerCase() && find(token.toLowerCase())) { token = token.toLowerCase(); u = find(token); }
+  if (!u) {
+    failedLogins.push(Date.now());
+    return send(res, 404, 'Deze link is niet (meer) geldig. Vraag een nieuwe link aan de beheerder.');
+  }
   const cookie = `${COOKIE}=${token}; Path=/; Max-Age=${60 * 60 * 24 * 365 * 5}; HttpOnly; SameSite=Lax${isSecure(req) ? '; Secure' : ''}`;
   res.writeHead(302, { Location: '/', 'Set-Cookie': cookie, 'Cache-Control': 'no-store' });
   res.end();

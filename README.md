@@ -40,6 +40,20 @@ Lokaal bouwen zonder GitHub Actions kan ook: zet `build: .` in plaats van `image
 4. Iedereen opent z'n eigen link, vult **Mijn lijstje** in en bekijkt de lijstjes van anderen onder **Anderen**.
 5. Link kwijt of in verkeerde handen? **Beheer → gebruiker → Nieuwe link**; de oude link werkt dan niet meer.
 
+## Persoonlijke links
+
+Gewone gebruikers krijgen een grappige zin als link, bijvoorbeeld
+`https://lijstje.linlau.be/u/harige-ijskoude-bij-tekent-boeken-8418`
+(twee bijvoeglijke naamwoorden, een dier, een werkwoord, een ding en een getal van vier cijfers).
+
+- De woorden worden **willekeurig** gekozen door de server. Zelfbedachte zinnen zijn bewust niet mogelijk: die zijn te raden.
+- Er zijn ±43 bits aan mogelijkheden (`docker exec lijstje node server.js --phrase-info`).
+- **Rem op raden:** na 20 foute links binnen 10 minuten (door iedereen samen) wordt inloggen via een link tijdelijk geblokkeerd,
+  ook voor goede links. Wie al ingelogd is merkt daar niets van. Aanpasbaar met `LOGIN_FAIL_MAX` en `LOGIN_FAIL_WINDOW_MS`.
+- De link van de **beheerder** blijft lang en willekeurig, want die geeft meer rechten.
+- Bestaande gebruikers houden hun oude, lange link tot je bij hen op **Nieuwe link** klikt. Dan krijgen ze een zin-link
+  en werkt de oude link niet meer.
+
 ## Veiligheid
 
 - Een persoonlijke link is het enige wat nodig is om in te loggen: behandel hem als een wachtwoord.
