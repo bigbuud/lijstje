@@ -324,11 +324,11 @@ async function previewServiceImage(pageUrl, deadline) {
 
 // Geeft de bestandsnaam van de opgeslagen thumbnail, of '' als er geen is gevonden.
 async function fetchThumbnail(pageUrl) {
-  const deadline = Date.now() + 18000;
   let ua = USER_AGENTS[0];
   const why = [];
-  // Probeert de afbeeldingen een voor een tot er een bruikbare is
-  const grab = async (list, referer) => {
+  // Elke stap krijgt een eigen tijdsbudget: een trage of blokkerende site mag de terugval niet uithongeren
+  const grab = async (list, referer, ms = 6000) => {
+    const deadline = Date.now() + ms;
     let last = new Error('geen afbeelding');
     for (const src of list) {
       try {
@@ -345,7 +345,7 @@ async function fetchThumbnail(pageUrl) {
   for (const candidate of USER_AGENTS) {
     try {
       page = await fetchLimited(pageUrl, {
-        maxBytes: 600 * 1024, truncate: true, deadline, userAgent: candidate,
+        maxBytes: 600 * 1024, truncate: true, deadline: Date.now() + 5000, userAgent: candidate,
         accept: (t) => t.startsWith('text/html') || t === 'application/xhtml+xml' || t.startsWith('image/'),
       });
       ua = candidate;
@@ -381,10 +381,10 @@ async function fetchThumbnail(pageUrl) {
   // 2. Terugval: preview-dienst met een echte browser
   if (PREVIEW_FALLBACK) {
     try {
-      const src = await previewServiceImage(pageUrl, deadline);
+      const src = await previewServiceImage(pageUrl, Date.now() + 15000);
       if (!src) why.push('preview-dienst: geen afbeelding gevonden');
       else {
-        const name = saveThumb((await grab([src], pageUrl)).body);
+        const name = saveThumb((await grab([src], pageUrl, 8000)).body);
         if (name) { console.log(`[lijstje] thumbnail ok (preview-dienst): ${pageUrl}`); return name; }
       }
     } catch (e) { why.push(`preview-dienst: ${e.message}`); }
@@ -457,6 +457,8 @@ function cleanName(v) {
 const mapItem = (r) => ({
   id: r.id, title: r.title, url: r.url, note: r.note, price: r.price, created_at: r.created_at,
   image: r.image ? `/thumbs/${r.image}` : '',
+  // true zolang de server nog bezig is met het ophalen van de thumbnail
+  pending: !!r.url && !r.image && r.thumb_tried === 0,
 });
 
 // ---------- API ----------

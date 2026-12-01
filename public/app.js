@@ -223,9 +223,18 @@ async function viewMine() {
   const box = h('div');
   shell('mine', box);
   const list = h('div');
-  // De server haalt thumbnails op de achtergrond op: ververs even later zolang je niets aan het bewerken bent
-  const refreshLater = () => {
-    for (const ms of [6000, 15000]) setTimeout(() => { if (list.isConnected && !list.querySelector('form')) load(); }, ms);
+  // De server haalt thumbnails op de achtergrond op: blijf elke 3 s verversen zolang er een onderweg is
+  // (max. ±60 s), maar nooit terwijl je iets aan het bewerken bent.
+  let polls = 0, timer;
+  const refreshLater = () => { polls = 0; };
+  const poll = () => {
+    clearTimeout(timer);
+    if (polls++ >= 20) return;
+    timer = setTimeout(() => {
+      if (!list.isConnected) return;
+      if (list.querySelector('form')) return poll();
+      load();
+    }, 3000);
   };
   const load = () => run(async () => {
     const data = await api('GET', `/api/lists/${state.me.id}`);
@@ -234,6 +243,7 @@ async function viewMine() {
         ? data.items.map((it) => itemCard(it, true, () => { load(); refreshLater(); }))
         : [h('div', { class: 'empty' }, 'Je lijstje is nog leeg. Voeg hierboven je eerste idee toe.')])
     );
+    if (data.items.some((it) => it.pending)) poll();
   });
   box.append(
     h('h1', null, 'Mijn lijstje'),
